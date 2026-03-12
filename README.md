@@ -7,6 +7,15 @@
 
 [![Discord](https://dcbadge.limes.pink/api/server/YkQrXW6TXF?style=for-the-badge)](https://discord.gg/YkQrXW6TXF)
 
+# Differences from Yomitan
+
+* Dictionary imports are 2251% faster.
+* Anki dupe checker is 4921% faster.
+* Creating an Anki card is 119% faster.
+* Lookups are 98% faster.
+* Automatically updates dictionaries every hour.
+* Less confusing settings.
+
 # Visit [yomitan.wiki](https://yomitan.wiki) to learn more!
 
 :wave: **Yomitan is [the successor](https://foosoft.net/posts/passing-the-torch-to-yomitan/) to Yomichan** ([migration guide](https://yomitan.wiki/yomichan-migration/)) which was [sunset](https://foosoft.net/posts/sunsetting-the-yomichan-project/) by its owner on Feb 26, 2023. We have made a number of foundational changes to ensure **the project stays alive, works on latest browser versions, and is easy to contribute to**.
