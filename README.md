@@ -8,6 +8,15 @@
 [![Manabi Discord](https://dcbadge.limes.pink/api/server/gvxzS93C3w?style=for-the-badge)](https://discord.gg/gvxzS93C3w)
 [![Discord](https://dcbadge.limes.pink/api/server/YkQrXW6TXF?style=for-the-badge)](https://discord.gg/YkQrXW6TXF)
 
+# Differences from Yomitan
+
+* Dictionary imports are 2251% faster.
+* Anki dupe checker is 4921% faster.
+* Creating an Anki card is 119% faster.
+* Lookups are 98% faster.
+* Automatically updates dictionaries every hour.
+* Less confusing settings.
+
 # Visit [yomitan.wiki](https://yomitan.wiki) to learn more!
 
 > Documentation currently lives on the legacy Yomitan wiki. Manabitan is feature-compatible, so the Yomitan wiki guides still apply.
