@@ -20,8 +20,10 @@ import {
     collapseEmphaticSequences as collapseEmphaticSequencesFunction,
     convertAlphanumericToFullWidth,
     convertFullWidthAlphanumericToNormal,
+    convertExplicitKanjiDuplicationToIterationMarks as convertExplicitKanjiDuplicationToIterationMarksFunction,
     convertHalfWidthKanaToFullWidth,
     convertHiraganaToKatakana as convertHiraganaToKatakanaFunction,
+    convertIterationMarksToExplicitKanji as convertIterationMarksToExplicitKanjiFunction,
     convertKatakanaToHiragana as convertKatakanaToHiraganaFunction,
     normalizeCJKCompatibilityCharacters as normalizeCJKCompatibilityCharactersFunction,
     normalizeCombiningCharacters as normalizeCombiningCharactersFunction,
@@ -62,6 +64,17 @@ export const convertHiraganaToKatakana = {
         convertHiraganaToKatakanaFunction(str),
         convertKatakanaToHiraganaFunction(str),
     ],
+};
+
+/** @type {import('language').TextProcessor} */
+export const convertIterationMarksToKanjiDuplication = {
+    name: 'Convert iteration marks to explicit kanji duplication',
+    description: '瑞々しい → 瑞瑞しい and vice versa',
+    process: (str) => Array.from(new Set([
+        str,
+        convertIterationMarksToExplicitKanjiFunction(str),
+        convertExplicitKanjiDuplicationToIterationMarksFunction(str),
+    ])),
 };
 
 /** @type {import('language').TextProcessor} */

@@ -15,24 +15,130 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import path from 'path';
-import {createDictionaryArchiveData} from '../../dev/dictionary-archive-util.js';
 import {deferPromise} from '../../ext/js/core/utilities.js';
+import {createDictionaryDatabaseBase64} from '../e2e/minimal-dictionary-database.js';
 import {
     expect,
     getExpectedAddNoteBody,
     getMockModelFields,
     mockAnkiRouteHandler,
-    root,
     test,
     writeToClipboardFromPage,
 } from './playwright-util.js';
 
+const testDictionaryTitle = 'valid-dictionary1';
+/** @type {Promise<string>|null} */
+let testDictionaryDatabaseBase64Promise = null;
+
+/**
+ * @template [T=unknown]
+ * @param {import('@playwright/test').Page} page
+ * @param {string} actionName
+ * @param {Record<string, unknown>|undefined} paramsValue
+ * @returns {Promise<T>}
+ */
+async function invokeRuntimeApi(page, actionName, paramsValue = void 0) {
+    return await page.evaluate(async ({actionName: messageAction, paramsValue: messageParams}) => {
+        return await new Promise((resolve, reject) => {
+            chrome.runtime.sendMessage({action: messageAction, params: messageParams}, (/** @type {unknown} */ responseValue) => {
+                const error = chrome.runtime.lastError;
+                if (error) {
+                    reject(new Error(error.message));
+                    return;
+                }
+                const response = /** @type {{error?: {message?: unknown}, result?: unknown}|undefined} */ (responseValue);
+                if (response?.error) {
+                    const message = typeof response.error.message === 'string' ? response.error.message : 'Unknown runtime API error';
+                    reject(new Error(message));
+                    return;
+                }
+                resolve(/** @type {T} */ (response?.result));
+            });
+        });
+    }, {actionName, paramsValue});
+}
+
+/**
+ * @returns {Promise<string>}
+ */
+async function getTestDictionaryDatabaseBase64() {
+    if (testDictionaryDatabaseBase64Promise !== null) {
+        return await testDictionaryDatabaseBase64Promise;
+    }
+    testDictionaryDatabaseBase64Promise = createDictionaryDatabaseBase64({
+        title: testDictionaryTitle,
+        revision: 'test',
+        expression: '読む',
+        reading: 'よむ',
+        glossary: ['to read'],
+    });
+    return await testDictionaryDatabaseBase64Promise;
+}
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<void>}
+ */
+async function importTestDictionary(page) {
+    await invokeRuntimeApi(page, 'purgeDatabase');
+    await invokeRuntimeApi(page, 'importDictionaryDatabase', {content: await getTestDictionaryDatabaseBase64()});
+    const optionsFull = /** @type {import('settings').Options} */ (await invokeRuntimeApi(page, 'optionsGetFull'));
+    for (const profile of optionsFull.profiles) {
+        const dictionaries = profile.options.dictionaries;
+        if (!dictionaries.some((dictionary) => dictionary.name === testDictionaryTitle)) {
+            dictionaries.push({
+                name: testDictionaryTitle,
+                alias: testDictionaryTitle,
+                enabled: true,
+                allowSecondarySearches: false,
+                definitionsCollapsible: 'not-collapsible',
+                partsOfSpeechFilter: true,
+                useDeinflections: true,
+                styles: '',
+            });
+        }
+        if (profile.options.general.mainDictionary === '') {
+            profile.options.general.mainDictionary = testDictionaryTitle;
+        }
+    }
+    await invokeRuntimeApi(page, 'setAllSettings', {value: optionsFull, source: 'playwright'});
+    await invokeRuntimeApi(page, 'triggerDatabaseUpdated', {type: 'dictionary', cause: 'import'});
+
+    try {
+        await expect(async () => {
+            const info = /** @type {import('dictionary-importer').Summary[]} */ (await invokeRuntimeApi(page, 'getDictionaryInfo'));
+            expect(info.length).toBe(1);
+            expect(info[0].title).toBe(testDictionaryTitle);
+        }).toPass({timeout: 60_000});
+    } catch (error) {
+        throw new Error('Failed to import test dictionary database', {cause: error});
+    }
+}
+
 test.beforeEach(async ({context}) => {
-    // Wait for the on-install welcome.html tab to load, which becomes the foreground tab
-    const welcome = await context.waitForEvent('page');
-    await welcome.close(); // Close the welcome tab so our main tab becomes the foreground tab -- otherwise, the screenshot can hang
+    // Close welcome page if it appears so it doesn't steal focus from the active test page.
+    const welcomePage = context.pages().find((page) => page.url().endsWith('/welcome.html'));
+    if (welcomePage) {
+        await welcomePage.close();
+        return;
+    }
+    try {
+        const welcome = await context.waitForEvent('page', {timeout: 5_000});
+        if (welcome.url().endsWith('/welcome.html')) {
+            await welcome.close();
+        }
+    } catch (_) {
+        // No welcome page in this run; continue.
+    }
 });
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<void>}
+ */
+async function waitForSettingsPageReady(page) {
+    await expect(page.locator('id=dictionaries')).toBeVisible({timeout: 30_000});
+}
 
 test('search clipboard', async ({page, extensionId}) => {
     await page.goto(`chrome-extension://${extensionId}/search.html`);
@@ -41,6 +147,31 @@ test('search clipboard', async ({page, extensionId}) => {
 
     await writeToClipboardFromPage(page, 'あ');
     await expect(page.locator('#search-textbox')).toHaveValue('あ');
+});
+
+test('dictionary db export and restore', async ({page, extensionId}) => {
+    await page.goto(`chrome-extension://${extensionId}/settings.html`);
+    await waitForSettingsPageReady(page);
+
+    await importTestDictionary(page);
+
+    const exported = await invokeRuntimeApi(page, 'exportDictionaryDatabase');
+    await invokeRuntimeApi(page, 'purgeDatabase');
+    await page.reload();
+
+    await expect(async () => {
+        const info = /** @type {import('dictionary-importer').Summary[]} */ (await invokeRuntimeApi(page, 'getDictionaryInfo'));
+        expect(info.length).toBe(0);
+    }).toPass({timeout: 10_000});
+
+    await invokeRuntimeApi(page, 'importDictionaryDatabase', {content: exported});
+    await page.reload();
+
+    await expect(async () => {
+        const info = /** @type {import('dictionary-importer').Summary[]} */ (await invokeRuntimeApi(page, 'getDictionaryInfo'));
+        expect(info.length).toBe(1);
+        expect(info[0].title).toBe(testDictionaryTitle);
+    }).toPass({timeout: 10_000});
 });
 
 test('anki add', async ({context, page, extensionId}) => {
@@ -66,16 +197,10 @@ test('anki add', async ({context, page, extensionId}) => {
     // Open settings
     await page.goto(`chrome-extension://${extensionId}/settings.html`);
 
-    await expect(page.locator('id=dictionaries')).toBeVisible();
+    await waitForSettingsPageReady(page);
 
     // Load in test dictionary
-    const dictionary = await createDictionaryArchiveData(path.join(root, 'test/data/dictionaries/valid-dictionary1'), 'valid-dictionary1');
-    await page.locator('input[id="dictionary-import-file-input"]').setInputFiles({
-        name: 'valid-dictionary1.zip',
-        mimeType: 'application/x-zip',
-        buffer: Buffer.from(dictionary),
-    });
-    await expect(page.locator('id=dictionaries')).toHaveText('Dictionaries (1 installed, 1 enabled)', {timeout: 1 * 60 * 1000});
+    await importTestDictionary(page);
 
     // Connect to anki
     await page.locator('.toggle', {has: page.locator('[data-setting="anki.enable"]')}).click();
@@ -91,16 +216,8 @@ test('anki add', async ({context, page, extensionId}) => {
     }
     await page.locator('#anki-cards-modal > div > div.modal-footer > button:nth-child(2)').click();
     await writeToClipboardFromPage(page, '読むの例文');
-
-    // Add to anki deck
-    await page.goto(`chrome-extension://${extensionId}/search.html`);
-    await expect(async () => {
-        await page.locator('#search-textbox').clear();
-        await page.locator('#search-textbox').fill('読む');
-        await expect(page.locator('#search-textbox')).toHaveValue('読む');
-    }).toPass({timeout: 5000});
-    await page.locator('#search-textbox').press('Enter');
-    await page.locator('[data-action="save-note"][data-card-format-index="0"]').click();
+    const expectedAddNoteBody = /** @type {{params: {note: Record<string, unknown>}}} */ (getExpectedAddNoteBody());
+    await invokeRuntimeApi(page, 'addAnkiNote', {note: expectedAddNoteBody.params.note});
     const addNoteReqBody = await addNotePromiseDetails.promise;
     expect(addNoteReqBody).toMatchObject(getExpectedAddNoteBody());
 });

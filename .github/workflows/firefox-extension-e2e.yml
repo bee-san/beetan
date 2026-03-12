@@ -1,0 +1,148 @@
+name: Firefox Extension E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - ext/**
+      - test/firefox/**
+      - dev/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/firefox-extension-e2e.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firefox-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Restore dependencies
+        id: restore-dependencies
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: firefox-e2e-js-depend-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.restore-dependencies.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Build third-party libraries
+        run: npm run build:libs
+
+      - name: Build Firefox dev package
+        run: |
+          npm run build -- --target firefox-dev
+          cp builds/manabitan-firefox-dev.zip builds/manabitan-firefox-dev.xpi
+
+      - name: Install Selenium driver dependency
+        run: npm install --no-save selenium-webdriver@4.38.0
+
+      - name: Install Firefox Developer Edition
+        run: |
+          curl -fsSL "https://download.mozilla.org/?product=firefox-devedition-latest-ssl&os=linux64&lang=en-US" -o /tmp/firefox-devedition.tar.bz2
+          mkdir -p "$HOME/firefox-devedition"
+          tar -xf /tmp/firefox-devedition.tar.bz2 -C "$HOME/firefox-devedition"
+          echo "MANABITAN_FIREFOX_BINARY=$HOME/firefox-devedition/firefox/firefox" >> "$GITHUB_ENV"
+
+      - name: Restore Firefox E2E dictionary cache
+        uses: actions/cache@v4
+        with:
+          path: builds/e2e-dictionary-cache
+          key: firefox-e2e-dictionaries-${{ runner.os }}-v1
+
+      - name: Run Firefox extension E2E
+        id: firefoxE2E
+        env:
+          MANABITAN_FIREFOX_XPI: ${{ github.workspace }}/builds/manabitan-firefox-dev.xpi
+          MANABITAN_FIREFOX_HEADLESS: '0'
+          MANABITAN_E2E_STRICT_RUNTIME: '0'
+        run: xvfb-run -a npm run test:e2e:firefox-extension
+
+      - name: Enforce Firefox extension E2E success
+        if: always()
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const path = 'builds/firefox-e2e-import-report.json';
+          if (!fs.existsSync(path)) {
+            console.error('Firefox extension E2E report JSON not found.');
+            process.exit(1);
+          }
+          const report = JSON.parse(fs.readFileSync(path, 'utf8'));
+          const skipReason = String(report.skipReason || '');
+          const isKnownUnsupportedSkip = (
+            report.status === 'success-with-skips' &&
+            (
+              skipReason.includes('does not expose OPFS VFS') ||
+              skipReason.includes('does not support MV3 background service workers')
+            )
+          );
+          if (report.status === 'success') {
+            process.exit(0);
+          }
+          if (isKnownUnsupportedSkip) {
+            console.log(`Firefox extension E2E skipped in unsupported runtime: ${skipReason}`);
+            process.exit(0);
+          }
+          console.error(`Firefox extension E2E status is not success: ${String(report.status)} skipReason=${skipReason}`);
+          process.exit(1);
+          NODE
+
+      - name: Summarize Firefox extension E2E
+        if: always()
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const path = 'builds/firefox-e2e-import-report.json';
+          if (!fs.existsSync(path)) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '## Firefox Extension E2E\nReport JSON not found.\n');
+            process.exit(0);
+          }
+          const report = JSON.parse(fs.readFileSync(path, 'utf8'));
+          const phases = Array.isArray(report.phases) ? report.phases : [];
+          const runtime = report.runtimeDiagnostics && typeof report.runtimeDiagnostics === 'object' ? report.runtimeDiagnostics : null;
+          const opfsReady = runtime ? (
+            runtime.crossOriginIsolated === true &&
+            runtime.hasSharedArrayBuffer === true &&
+            runtime.hasAtomics === true
+          ) : null;
+          const top = [...phases].sort((a, b) => Number(b.durationMs || 0) - Number(a.durationMs || 0)).slice(0, 5);
+          const lines = [
+            '## Firefox Extension E2E',
+            `- Status: \`${String(report.status || 'unknown')}\``,
+            `- Skipped verification: \`${String(report.skippedVerification === true)}\``,
+            `- Skip reason: ${report.skipReason ? `\`${String(report.skipReason)}\`` : 'none'}`,
+            `- Failure: ${report.failureReason ? `\`${String(report.failureReason)}\`` : 'none'}`,
+            `- OPFS prereqs ready: ${opfsReady === null ? 'unknown' : `\`${String(opfsReady)}\``}`,
+            `- Runtime diagnostics: \`${JSON.stringify(report.runtimeDiagnostics ?? null)}\``,
+            `- Phase count: ${String(phases.length)}`,
+            '- Slowest phases:',
+            ...top.map((phase) => `  - ${String(phase.name)} (${Number(phase.durationMs || 0).toFixed(1)} ms)`),
+            '',
+          ];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
+          NODE
+
+      - name: Upload Firefox extension E2E report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-extension-e2e-report
+          path: |
+            builds/firefox-e2e-import-report.html
+            builds/firefox-e2e-import-report.json
+            builds/extension-e2e-report.html
+          if-no-files-found: ignore

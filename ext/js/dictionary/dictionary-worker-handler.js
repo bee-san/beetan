@@ -17,6 +17,7 @@
  */
 
 import {ExtensionError} from '../core/extension-error.js';
+import {log} from '../core/log.js';
 import {DictionaryDatabase} from './dictionary-database.js';
 import {DictionaryImporter} from './dictionary-importer.js';
 import {DictionaryWorkerMediaLoader} from './dictionary-worker-media-loader.js';
@@ -25,6 +26,8 @@ export class DictionaryWorkerHandler {
     constructor() {
         /** @type {DictionaryWorkerMediaLoader} */
         this._mediaLoader = new DictionaryWorkerMediaLoader();
+        /** @type {DictionaryDatabase|null} */
+        this._importSessionDictionaryDatabase = null;
     }
 
     /** */
@@ -81,21 +84,118 @@ export class DictionaryWorkerHandler {
     }
 
     /**
+     * @template [T=unknown]
+     * @param {string} action
+     * @param {import('core').SerializableObject} params
+     * @returns {Promise<T>}
+     */
+    async _invokeBackendApi(action, params) {
+        const runtime = /** @type {typeof chrome.runtime|undefined} */ (Reflect.get(chrome, 'runtime'));
+        if (typeof runtime?.sendMessage !== 'function') {
+            throw new Error(`Cannot invoke backend action ${action}: chrome.runtime.sendMessage unavailable`);
+        }
+        return await new Promise((resolve, reject) => {
+            runtime.sendMessage({action, params}, (responseRaw) => {
+                const runtimeError = runtime.lastError;
+                if (typeof runtimeError !== 'undefined') {
+                    reject(new Error(runtimeError.message));
+                    return;
+                }
+                const response = /** @type {unknown} */ (responseRaw);
+                if (!(typeof response === 'object' && response !== null)) {
+                    reject(new Error(`Backend action ${action} returned invalid response`));
+                    return;
+                }
+                const responseRecord = /** @type {Record<string, unknown>} */ (response);
+                const error = /** @type {unknown} */ (Reflect.get(responseRecord, 'error'));
+                if (typeof error !== 'undefined' && error !== null) {
+                    if (typeof error === 'object' && !Array.isArray(error)) {
+                        reject(ExtensionError.deserialize(/** @type {import('core').SerializedError} */ (error)));
+                        return;
+                    }
+                    reject(new Error(`Backend action ${action} returned invalid error payload`));
+                    return;
+                }
+                const result = Reflect.get(responseRecord, 'result');
+                resolve(/** @type {T} */ (result));
+            });
+        });
+    }
+
+    /**
      * @param {import('dictionary-worker-handler').ImportDictionaryMessageParams} details
      * @param {import('dictionary-worker-handler').OnProgressCallback} onProgress
      * @returns {Promise<import('dictionary-worker').MessageCompleteResultSerialized>}
      */
     async _importDictionary({details, archiveContent}, onProgress) {
-        const dictionaryDatabase = await this._getPreparedDictionaryDatabase();
+        const useImportSession = (
+            typeof details === 'object' &&
+            details !== null &&
+            !Array.isArray(details) &&
+            Reflect.get(details, 'useImportSession') === true
+        );
+        const finalizeImportSession = (
+            typeof details === 'object' &&
+            details !== null &&
+            !Array.isArray(details) &&
+            Reflect.get(details, 'finalizeImportSession') === true
+        );
+        const createdImportSessionDatabase = useImportSession && this._importSessionDictionaryDatabase === null;
+        log.log(`[ImportTiming][worker] useImportSession=${String(useImportSession)} finalizeImportSession=${String(finalizeImportSession)} createdSessionDb=${String(createdImportSessionDatabase)} hasExistingSessionDb=${String(this._importSessionDictionaryDatabase !== null)}`);
+        const dictionaryDatabase = useImportSession ?
+            (this._importSessionDictionaryDatabase ?? await this._getPreparedDictionaryDatabase()) :
+            await this._getPreparedDictionaryDatabase();
+        const usesFallbackStorage = dictionaryDatabase.usesFallbackStorage();
+        const openStorageDiagnostics = (
+            typeof dictionaryDatabase.getOpenStorageDiagnostics === 'function' ?
+                dictionaryDatabase.getOpenStorageDiagnostics() :
+                null
+        );
+        if (usesFallbackStorage) {
+            throw new Error(`OPFS is required for dictionary import. diagnostics=${JSON.stringify(openStorageDiagnostics)}`);
+        }
+        if (createdImportSessionDatabase) {
+            this._importSessionDictionaryDatabase = dictionaryDatabase;
+        }
         try {
             const dictionaryImporter = new DictionaryImporter(this._mediaLoader, onProgress);
-            const {result, errors} = await dictionaryImporter.importDictionary(dictionaryDatabase, archiveContent, details);
+            let result;
+            let errors;
+            /** @type {import('dictionary-importer').ImportDebug|null} */
+            let importerDebug = null;
+            try {
+                const importPayload = await dictionaryImporter.importDictionary(dictionaryDatabase, archiveContent, details);
+                ({result, errors} = importPayload);
+                importerDebug = (typeof importPayload === 'object' && importPayload !== null && !Array.isArray(importPayload)) ?
+                    (/** @type {import('dictionary-importer').ImportDebug|null} */ (Reflect.get(importPayload, 'debug') ?? null)) :
+                    null;
+            } catch (error) {
+                const diagnostics = (
+                    typeof dictionaryDatabase.getOpenStorageDiagnostics === 'function' ?
+                        dictionaryDatabase.getOpenStorageDiagnostics() :
+                        openStorageDiagnostics
+                );
+                const message = (error instanceof Error) ? error.message : String(error);
+                throw new Error(`Dictionary import failed: ${message}. workerStorageDiagnostics=${JSON.stringify(diagnostics)}`);
+            }
             return {
                 result,
                 errors: errors.map((error) => ExtensionError.serialize(error)),
+                debug: {
+                    usesFallbackStorage,
+                    openStorageDiagnostics,
+                    useImportSession,
+                    finalizeImportSession,
+                    importerDebug,
+                },
             };
         } finally {
-            void dictionaryDatabase.close();
+            if (useImportSession && finalizeImportSession && this._importSessionDictionaryDatabase !== null) {
+                await this._importSessionDictionaryDatabase.close();
+                this._importSessionDictionaryDatabase = null;
+            } else if (!useImportSession) {
+                await dictionaryDatabase.close();
+            }
         }
     }
 
@@ -105,12 +205,9 @@ export class DictionaryWorkerHandler {
      * @returns {Promise<void>}
      */
     async _deleteDictionary({dictionaryTitle}, onProgress) {
-        const dictionaryDatabase = await this._getPreparedDictionaryDatabase();
-        try {
-            return await dictionaryDatabase.deleteDictionary(dictionaryTitle, 1000, onProgress);
-        } finally {
-            void dictionaryDatabase.close();
-        }
+        onProgress({processed: 0, count: 1, storeCount: 1, storesProcesed: 0});
+        await this._invokeBackendApi('deleteDictionaryByTitle', {dictionaryTitle});
+        onProgress({processed: 1, count: 1, storeCount: 1, storesProcesed: 1});
     }
 
     /**
@@ -118,12 +215,7 @@ export class DictionaryWorkerHandler {
      * @returns {Promise<import('dictionary-database').DictionaryCounts>}
      */
     async _getDictionaryCounts({dictionaryNames, getTotal}) {
-        const dictionaryDatabase = await this._getPreparedDictionaryDatabase();
-        try {
-            return await dictionaryDatabase.getDictionaryCounts(dictionaryNames, getTotal);
-        } finally {
-            void dictionaryDatabase.close();
-        }
+        return await this._invokeBackendApi('getDictionaryCounts', {dictionaryNames, getTotal});
     }
 
     /**

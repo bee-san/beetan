@@ -44,6 +44,22 @@ const compat = new FlatCompat({
 // @ts-expect-error - This is a workaround https://github.com/Stuk/eslint-plugin-header/issues/57
 header.rules.header.meta.schema = false;
 
+const manabitanHeaderFiles = [
+    'ext/js/dictionary/sqlite-wasm.js',
+    'ext/js/dictionary/raw-term-content.js',
+    'dev/bin/run-playwright.js',
+    'dev/lib/zstd-wasm.js',
+    'ext/js/dictionary/zstd-term-content.js',
+    'ext/js/dictionary/term-content-opfs-store.js',
+    'ext/js/dictionary/term-record-opfs-store.js',
+    'ext/js/dictionary/term-record-wasm-encoder.js',
+    'ext/js/dictionary/term-bank-wasm-parser.js',
+    'ext/js/core/diagnostics-reporter.js',
+];
+
+const upstreamCopyrightPattern = ' \\* Copyright \\(C\\) (20(23|24)-)?2025  Yomitan Authors(\n \\* Copyright \\(C\\) (20(16|17|18|19|20|21)-)?2022  Yomichan Authors)?\n \\*\n \\* This program is free software: you can redistribute it and/or modify\n \\* it under the terms of the GNU General Public License as published by\n \\* the Free Software Foundation, either version 3 of the License, or\n \\* \\(at your option\\) any later version\\.\n \\*\n \\* This program is distributed in the hope that it will be useful,\n \\* but WITHOUT ANY WARRANTY; without even the implied warranty of\n \\* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE\\.  See the\n \\* GNU General Public License for more details\\.\n \\*\n \\* You should have received a copy of the GNU General Public License\n \\* along with this program\\.  If not, see <https://www\\.gnu\\.org/licenses/>\\.\n ';
+const manabitanCopyrightPattern = ' \\* Copyright \\(C\\) 2026 {1,2}Manabitan authors\n \\*\n \\* This program is free software: you can redistribute it and/or modify\n \\* it under the terms of the GNU General Public License as published by\n \\* the Free Software Foundation, either version 3 of the License, or\n \\* \\(at your option\\) any later version\\.\n \\*\n \\* This program is distributed in the hope that it will be useful,\n \\* but WITHOUT ANY WARRANTY; without even the implied warranty of\n \\* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE\\.  See the\n \\* GNU General Public License for more details\\.\n \\*\n \\* You should have received a copy of the GNU General Public License\n \\* along with this program\\.  If not, see <https://www\\.gnu\\.org/licenses/>\\.\n ';
+
 /**
  * @param {string[]} scriptPaths
  * @returns {Promise<string[]>}
@@ -70,7 +86,7 @@ async function getDependencies(scriptPaths) {
  */
 export default [
     {
-        ignores: ['ext/lib/', 'dev/lib/handlebars/', '**/node_modules/', '**/builds/', 'test-results/'],
+        ignores: ['.tmp-*', 'ext/lib/', 'dev/lib/handlebars/', '**/node_modules/', '**/builds/', 'test-results/', 'playwright/.cache/'],
     },
     ...compat.extends(
         'eslint:recommended',
@@ -766,10 +782,20 @@ export default [
             '**/*.js',
             '**/*.ts',
         ],
+        ignores: manabitanHeaderFiles,
 
         rules: {
             'header/header': ['error', 'block', {
-                pattern: ' \\* Copyright \\(C\\) (20(23|24)-)?2025  Yomitan Authors(\n \\* Copyright \\(C\\) (20(16|17|18|19|20|21)-)?2022  Yomichan Authors)?\n \\*\n \\* This program is free software: you can redistribute it and/or modify\n \\* it under the terms of the GNU General Public License as published by\n \\* the Free Software Foundation, either version 3 of the License, or\n \\* \\(at your option\\) any later version\\.\n \\*\n \\* This program is distributed in the hope that it will be useful,\n \\* but WITHOUT ANY WARRANTY; without even the implied warranty of\n \\* MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE\\.  See the\n \\* GNU General Public License for more details\\.\n \\*\n \\* You should have received a copy of the GNU General Public License\n \\* along with this program\\.  If not, see <https://www\\.gnu\\.org/licenses/>\\.\n ',
+                pattern: upstreamCopyrightPattern,
+            }],
+        },
+    },
+    {
+        files: manabitanHeaderFiles,
+
+        rules: {
+            'header/header': ['error', 'block', {
+                pattern: manabitanCopyrightPattern,
             }],
         },
     },
@@ -840,6 +866,40 @@ export default [
         ...vitest.configs.recommended,
         rules: {
             'vitest/prefer-to-be': 'off',
+        },
+    },
+    ...compat.extends('plugin:@typescript-eslint/disable-type-checked').map((config) => ({
+        ...config,
+        files: [
+            'benches/**/*.js',
+            'test/**/*.js',
+        ],
+    })),
+    {
+        files: [
+            'benches/**/*.js',
+            'test/**/*.js',
+        ],
+
+        rules: {
+            'header/header': 'off',
+            'no-restricted-syntax': 'off',
+            'no-shadow': 'off',
+            'no-underscore-dangle': 'off',
+            'no-undefined': 'off',
+            '@stylistic/eol-last': 'off',
+            '@stylistic/padding-line-between-statements': 'off',
+            '@stylistic/quote-props': 'off',
+            '@typescript-eslint/no-shadow': 'off',
+            '@typescript-eslint/no-unused-vars': 'off',
+            'jsdoc/no-undefined-types': 'off',
+            'jsdoc/require-jsdoc': 'off',
+            'jsdoc/require-returns-check': 'off',
+            'jsdoc/require-throws': 'off',
+            'sonarjs/no-duplicated-branches': 'off',
+            'unicorn/catch-error-name': 'off',
+            'unicorn/prefer-export-from': 'off',
+            'unicorn/prefer-native-coercion-functions': 'off',
         },
     },
     ...compat.extends('plugin:@typescript-eslint/disable-type-checked').map((config) => ({

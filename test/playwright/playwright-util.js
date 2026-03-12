@@ -16,32 +16,65 @@
  */
 
 import {test as base, chromium} from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
+import {ManifestUtil} from '../../dev/manifest-util.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const root = path.join(dirname, '..', '..');
 
+const manifestPath = path.join(root, 'ext', 'manifest.json');
+
 export const test = base.extend({
     // eslint-disable-next-line no-empty-pattern
     context: async ({}, /** @type {(r: import('playwright').BrowserContext) => Promise<void>} */ use) => {
+        let createdManifest = false;
+        if (!fs.existsSync(manifestPath)) {
+            const manifestUtil = new ManifestUtil();
+            const variant = manifestUtil.getManifest('chrome-playwright');
+            fs.writeFileSync(manifestPath, ManifestUtil.createManifestString(variant).replace('$YOMITAN_VERSION', '0.0.0.0'));
+            createdManifest = true;
+        }
+
         const pathToExtension = path.join(root, 'ext');
+        const runHeadless = (process.env.MANABITAN_CHROMIUM_HEADLESS ?? (process.platform === 'win32' ? '0' : '1')).trim() === '1';
+        const hideWindow = (process.env.MANABITAN_CHROMIUM_HIDE_WINDOW ?? (process.platform === 'win32' ? '1' : '0')).trim() === '1';
+        /** @type {string[]} */
+        const launchArgs = [
+            `--disable-extensions-except=${pathToExtension}`,
+            `--load-extension=${pathToExtension}`,
+        ];
+        if (!runHeadless && hideWindow) {
+            launchArgs.push('--window-position=3000,3000', '--window-size=1280,800', '--start-minimized');
+        }
         const context = await chromium.launchPersistentContext('', {
-            // Disabled: headless: false,
-            args: [
-                '--headless=new',
-                `--disable-extensions-except=${pathToExtension}`,
-                `--load-extension=${pathToExtension}`,
-            ],
+            headless: runHeadless,
+            args: launchArgs,
         });
-        await use(context);
-        await context.close();
+        try {
+            await use(context);
+        } finally {
+            await context.close();
+            if (createdManifest) {
+                fs.unlinkSync(manifestPath);
+            }
+        }
     },
     extensionId: async ({context}, use) => {
         let [background] = context.serviceWorkers();
         if (!background) {
-            background = await context.waitForEvent('serviceworker');
+            try {
+                background = await context.waitForEvent('serviceworker', {timeout: 15_000});
+            } catch (_) {
+                const extensionPage = context.pages().find((page) => page.url().startsWith('chrome-extension://'));
+                if (extensionPage) {
+                    await use(extensionPage.url().split('/')[2]);
+                    return;
+                }
+                throw _;
+            }
         }
 
         const extensionId = background.url().split('/')[2];

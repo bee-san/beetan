@@ -185,6 +185,7 @@ type AllTextProcessors = {
             normalizeRadicalCharacters: TextProcessor;
             alphanumericWidthVariants: TextProcessor;
             convertHiraganaToKatakana: TextProcessor;
+            convertIterationMarksToKanjiDuplication: TextProcessor;
             collapseEmphaticSequences: TextProcessor;
             standardizeKanji: TextProcessor;
         };

@@ -25,6 +25,8 @@ export type InvokeDetails<TResponseRaw = unknown, TResponse = unknown> = {
     resolve: ((result: TResponse) => void) | null;
     reject: ((reason?: Core.RejectionReason) => void) | null;
     onMessage: ((event: MessageEvent<MessageData<TResponseRaw>>) => void) | null;
+    onError: ((event: ErrorEvent) => void) | null;
+    onMessageError: ((event: MessageEvent) => void) | null;
     onProgress: ((...args: unknown[]) => void) | null;
     formatResult: ((result: TResponseRaw) => TResponse) | null;
 };
@@ -61,11 +63,21 @@ export type MessageData<TResponseRaw = unknown> = MessageCompleteData<TResponseR
 export type MessageCompleteResultSerialized = {
     result: DictionaryImporter.Summary | null;
     errors: Core.SerializedError[];
+    debug?: ImportDebug | null;
 };
 
 export type MessageCompleteResult = {
     result: DictionaryImporter.Summary | null;
     errors: Error[];
+    debug?: ImportDebug | null;
+};
+
+export type ImportDebug = {
+    usesFallbackStorage?: boolean;
+    openStorageDiagnostics?: unknown;
+    useImportSession?: boolean;
+    finalizeImportSession?: boolean;
+    importerDebug?: DictionaryImporter.ImportDebug | null;
 };
 
 export type ImportProgressCallback = (details: DictionaryImporter.ProgressData) => void;
